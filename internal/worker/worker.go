@@ -3,6 +3,9 @@ package worker
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,12 +22,13 @@ type Queue interface {
 }
 
 type Config struct {
-	PollInterval time.Duration
-	Lease        time.Duration
-	BaseBackoff  time.Duration
-	MaxBackoff   time.Duration
-	HTTPClient   *http.Client
-	Now          func() time.Time
+	PollInterval  time.Duration
+	Lease         time.Duration
+	BaseBackoff   time.Duration
+	MaxBackoff    time.Duration
+	SigningSecret string
+	HTTPClient    *http.Client
+	Now           func() time.Time
 }
 
 type Worker struct {
@@ -91,6 +95,9 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hookd-Delivery-ID", d.ID)
+	if w.cfg.SigningSecret != "" {
+		req.Header.Set("X-Hookd-Signature", signPayload(w.cfg.SigningSecret, d.Payload))
+	}
 
 	resp, err := w.cfg.HTTPClient.Do(req)
 	finishedAt := w.cfg.Now().UTC()
@@ -110,6 +117,12 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	errMsg := fmt.Sprintf("target returned HTTP %d", code)
 	w.logger.Warn("delivery non-2xx", "id", d.ID, "status", code, "attempt", d.Attempts)
 	return true, w.queue.MarkRetryOrFailed(dbCtx, d, &code, errMsg, finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
+}
+
+func signPayload(secret string, payload []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func (w *Worker) backoff(attempt int) time.Duration {

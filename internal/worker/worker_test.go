@@ -2,6 +2,9 @@ package worker
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -102,6 +105,39 @@ func TestProcessOneRetryAndBackoff(t *testing.T) {
 	}
 	if want := now.Add(4 * time.Second); !q.nextAttempt.Equal(want) {
 		t.Fatalf("nextAttempt = %v, want %v", q.nextAttempt, want)
+	}
+}
+
+func TestProcessOneSignsPayload(t *testing.T) {
+	const secret = "top-secret"
+	payload := json.RawMessage(`{"event":"ping"}`)
+	var gotSig string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Hookd-Signature")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	q := &fakeQueue{
+		next: &store.Delivery{
+			ID:          "deliv-sig",
+			TargetURL:   target.URL,
+			Payload:     payload,
+			Attempts:    1,
+			MaxAttempts: 3,
+		},
+	}
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{SigningSecret: secret})
+	ok, err := w.ProcessOne(context.Background())
+	if err != nil || !ok || !q.succeeded {
+		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
+	}
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if gotSig != want {
+		t.Fatalf("X-Hookd-Signature = %q, want %q", gotSig, want)
 	}
 }
 

@@ -41,6 +41,7 @@ curl http://localhost:8080/healthz
 | `ADDR` | `:8080` |
 | `DATABASE_URL` | `postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable` |
 | `MIGRATION_PATH` | `migrations/001_create_deliveries.sql` |
+| `SIGNING_SECRET` | _(empty; when set, adds `X-Hookd-Signature: sha256=<hex>`)_ |
 
 ## Testing
 

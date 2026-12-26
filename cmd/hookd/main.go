@@ -41,7 +41,9 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	w := worker.New(st, logger, worker.Config{})
+	w := worker.New(st, logger, worker.Config{
+		SigningSecret: os.Getenv("SIGNING_SECRET"),
+	})
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
