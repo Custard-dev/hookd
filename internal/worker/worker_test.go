@@ -1,0 +1,116 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/Custard-dev/hookd/internal/store"
+)
+
+type fakeQueue struct {
+	next        *store.Delivery
+	succeeded   bool
+	retried     bool
+	lastCode    *int
+	lastErr     string
+	nextAttempt time.Time
+}
+
+func (q *fakeQueue) ClaimNext(context.Context, time.Time, time.Duration) (store.Delivery, bool, error) {
+	if q.next == nil {
+		return store.Delivery{}, false, nil
+	}
+	d := *q.next
+	q.next = nil
+	return d, true, nil
+}
+
+func (q *fakeQueue) MarkSucceeded(_ context.Context, _ string, code int, _ time.Time) error {
+	q.succeeded = true
+	q.lastCode = &code
+	return nil
+}
+
+func (q *fakeQueue) MarkRetryOrFailed(_ context.Context, _ store.Delivery, code *int, errMsg string, next time.Time, _ time.Time) error {
+	q.retried = true
+	q.lastCode = code
+	q.lastErr = errMsg
+	q.nextAttempt = next
+	return nil
+}
+
+func TestProcessOneSuccess(t *testing.T) {
+	var gotHeader string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Hookd-Delivery-ID")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	q := &fakeQueue{
+		next: &store.Delivery{
+			ID:          "deliv-1",
+			TargetURL:   target.URL,
+			Payload:     json.RawMessage(`{"a":1}`),
+			Attempts:    1,
+			MaxAttempts: 3,
+		},
+	}
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{})
+	ok, err := w.ProcessOne(context.Background())
+	if err != nil || !ok || !q.succeeded {
+		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
+	}
+	if gotHeader != "deliv-1" {
+		t.Fatalf("X-Hookd-Delivery-ID = %q, want deliv-1", gotHeader)
+	}
+}
+
+func TestProcessOneRetryAndBackoff(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer target.Close()
+
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	q := &fakeQueue{
+		next: &store.Delivery{
+			ID:          "deliv-2",
+			TargetURL:   target.URL,
+			Payload:     json.RawMessage(`{"a":2}`),
+			Attempts:    3,
+			MaxAttempts: 5,
+		},
+	}
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
+		BaseBackoff: time.Second,
+		MaxBackoff:  time.Minute,
+		Now:         func() time.Time { return now },
+	})
+	ok, err := w.ProcessOne(context.Background())
+	if err != nil || !ok || !q.retried {
+		t.Fatalf("ok=%v err=%v retried=%v", ok, err, q.retried)
+	}
+	if q.lastCode == nil || *q.lastCode != http.StatusInternalServerError {
+		t.Fatalf("lastCode = %v, want 500", q.lastCode)
+	}
+	if want := now.Add(4 * time.Second); !q.nextAttempt.Equal(want) {
+		t.Fatalf("nextAttempt = %v, want %v", q.nextAttempt, want)
+	}
+}
+
+func TestBackoffCapsAtMax(t *testing.T) {
+	w := New(&fakeQueue{}, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
+		BaseBackoff: time.Second,
+		MaxBackoff:  10 * time.Second,
+	})
+	if got := w.backoff(10); got != 10*time.Second {
+		t.Fatalf("backoff(10) = %v, want 10s", got)
+	}
+}

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: hookd
+          POSTGRES_PASSWORD: hookd
+          POSTGRES_DB: hookd
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U hookd -d hookd"
+          --health-interval=2s
+          --health-timeout=2s
+          --health-retries=15
+    env:
+      TEST_DATABASE_URL: postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            gofmt -d .
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race + PostgreSQL)
+        run: go test -race ./...

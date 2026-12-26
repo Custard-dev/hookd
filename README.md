@@ -1,0 +1,67 @@
+# hookd
+
+Webhook delivery and retry service written in Go and PostgreSQL.
+
+Accepts webhook payloads over HTTP, persists them in PostgreSQL, and delivers them from a background worker with exponential backoff and idempotency keys.
+
+## Quick start
+
+```sh
+docker compose up --build
+```
+
+Enqueue a delivery:
+
+```sh
+curl -i -X POST http://localhost:8080/deliveries \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-123" \
+  -d '{"target_url":"https://httpbin.org/post","payload":{"event":"order.created"}}'
+```
+
+Check delivery status:
+
+```sh
+curl http://localhost:8080/deliveries/<id>
+curl "http://localhost:8080/deliveries?status=pending&limit=20"
+curl http://localhost:8080/healthz
+```
+
+## API
+
+- `POST /deliveries` - enqueue a delivery (`202 Accepted`, or `200 OK` if `Idempotency-Key` / `idempotency_key` already exists)
+- `GET /deliveries` - list deliveries (`?status=pending|succeeded|failed&limit=1..100`)
+- `GET /deliveries/{id}` - inspect a delivery, attempt count, and last error
+- `GET /healthz` - checks database connectivity
+
+## Configuration
+
+| Variable | Default |
+|---|---|
+| `ADDR` | `:8080` |
+| `DATABASE_URL` | `postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable` |
+| `MIGRATION_PATH` | `migrations/001_create_deliveries.sql` |
+
+## Testing
+
+Unit tests run without a database:
+
+```sh
+go test ./...
+```
+
+To run the PostgreSQL integration test in `internal/store`, set `TEST_DATABASE_URL`:
+
+```sh
+TEST_DATABASE_URL="postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable" go test -v ./...
+```
+
+GitHub Actions starts a PostgreSQL 17 service container and runs `go test -race ./...`.
+
+## Design decisions
+
+- Deliveries are stored in PostgreSQL and claimed with `FOR UPDATE SKIP LOCKED`, so multiple workers can poll safely without adding a separate broker.
+- `ClaimNext` bumps `attempts` and pushes `next_attempt_at` forward atomically as a lease, so a crashed worker does not block a row forever.
+- `Idempotency-Key` is backed by a `UNIQUE` index on `idempotency_key`; duplicate requests return the existing delivery with `200 OK`.
+- Uses standard library `net/http` routing and `log/slog` JSON logging to keep external dependencies down to `pgx`.
+- Trade-offs: migrations are applied from a single SQL file at startup, and authentication / SSRF filtering on `target_url` are not implemented yet.

@@ -1,0 +1,130 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/Custard-dev/hookd/internal/store"
+)
+
+type Queue interface {
+	ClaimNext(ctx context.Context, now time.Time, lease time.Duration) (store.Delivery, bool, error)
+	MarkSucceeded(ctx context.Context, id string, statusCode int, now time.Time) error
+	MarkRetryOrFailed(ctx context.Context, d store.Delivery, statusCode *int, errMsg string, nextAttempt time.Time, now time.Time) error
+}
+
+type Config struct {
+	PollInterval time.Duration
+	Lease        time.Duration
+	BaseBackoff  time.Duration
+	MaxBackoff   time.Duration
+	HTTPClient   *http.Client
+	Now          func() time.Time
+}
+
+type Worker struct {
+	queue  Queue
+	logger *slog.Logger
+	cfg    Config
+}
+
+func New(queue Queue, logger *slog.Logger, cfg Config) *Worker {
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = 500 * time.Millisecond
+	}
+	if cfg.Lease <= 0 {
+		cfg.Lease = 30 * time.Second
+	}
+	if cfg.BaseBackoff <= 0 {
+		cfg.BaseBackoff = time.Second
+	}
+	if cfg.MaxBackoff <= 0 {
+		cfg.MaxBackoff = 5 * time.Minute
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Worker{queue: queue, logger: logger, cfg: cfg}
+}
+
+func (w *Worker) Run(ctx context.Context) {
+	ticker := time.NewTicker(w.cfg.PollInterval)
+	defer ticker.Stop()
+
+	for {
+		processed, err := w.ProcessOne(ctx)
+		if err != nil && ctx.Err() == nil {
+			w.logger.Error("worker iteration failed", "err", err)
+		}
+		if processed {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
+	now := w.cfg.Now().UTC()
+	d, ok, err := w.queue.ClaimNext(ctx, now, w.cfg.Lease)
+	if err != nil || !ok {
+		return false, err
+	}
+
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.TargetURL, bytes.NewReader(d.Payload))
+	if err != nil {
+		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), now.Add(w.backoff(d.Attempts)), now)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hookd-Delivery-ID", d.ID)
+
+	resp, err := w.cfg.HTTPClient.Do(req)
+	finishedAt := w.cfg.Now().UTC()
+	if err != nil {
+		w.logger.Warn("delivery failed", "id", d.ID, "attempt", d.Attempts, "err", err)
+		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		w.logger.Info("delivery succeeded", "id", d.ID, "status", resp.StatusCode, "attempt", d.Attempts)
+		return true, w.queue.MarkSucceeded(dbCtx, d.ID, resp.StatusCode, finishedAt)
+	}
+
+	code := resp.StatusCode
+	errMsg := fmt.Sprintf("target returned HTTP %d", code)
+	w.logger.Warn("delivery non-2xx", "id", d.ID, "status", code, "attempt", d.Attempts)
+	return true, w.queue.MarkRetryOrFailed(dbCtx, d, &code, errMsg, finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
+}
+
+func (w *Worker) backoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := w.cfg.BaseBackoff
+	for range attempt - 1 {
+		if delay >= w.cfg.MaxBackoff/2 {
+			return w.cfg.MaxBackoff
+		}
+		delay *= 2
+	}
+	if delay > w.cfg.MaxBackoff {
+		return w.cfg.MaxBackoff
+	}
+	return delay
+}
