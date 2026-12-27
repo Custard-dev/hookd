@@ -13,6 +13,7 @@ import (
 	"github.com/Custard-dev/hookd/internal/api"
 	"github.com/Custard-dev/hookd/internal/store"
 	"github.com/Custard-dev/hookd/internal/worker"
+	"github.com/Custard-dev/hookd/migrations"
 )
 
 func main() {
@@ -26,7 +27,6 @@ func main() {
 func run(logger *slog.Logger) error {
 	addr := envOr("ADDR", ":8080")
 	dbURL := envOr("DATABASE_URL", "postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable")
-	migrationPath := envOr("MIGRATION_PATH", "migrations/001_create_deliveries.sql")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -37,7 +37,7 @@ func run(logger *slog.Logger) error {
 	}
 	defer st.Close()
 
-	if err := st.Migrate(ctx, migrationPath); err != nil {
+	if err := st.Migrate(ctx, migrations.Files, "001_create_deliveries.sql"); err != nil {
 		return err
 	}
 

@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Custard-dev/hookd/migrations"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -23,8 +24,7 @@ func openTestStore(t *testing.T) *Store {
 	}
 	t.Cleanup(st.Close)
 
-	migration := filepath.Join("..", "..", "migrations", "001_create_deliveries.sql")
-	if err := st.Migrate(ctx, migration); err != nil {
+	if err := st.Migrate(ctx, migrations.Files, "001_create_deliveries.sql"); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, err := st.pool.Exec(ctx, "TRUNCATE TABLE deliveries"); err != nil {

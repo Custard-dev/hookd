@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,13 +69,13 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
 }
 
-func (s *Store) Migrate(ctx context.Context, path string) error {
-	sqlBytes, err := os.ReadFile(path)
+func (s *Store) Migrate(ctx context.Context, fsys fs.FS, name string) error {
+	sqlBytes, err := fs.ReadFile(fsys, name)
 	if err != nil {
-		return fmt.Errorf("read migration %s: %w", path, err)
+		return fmt.Errorf("read migration %s: %w", name, err)
 	}
 	if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
-		return fmt.Errorf("apply migration %s: %w", path, err)
+		return fmt.Errorf("apply migration %s: %w", name, err)
 	}
 	return nil
 }

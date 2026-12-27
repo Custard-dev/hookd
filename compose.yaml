@@ -20,7 +20,6 @@ services:
     environment:
       ADDR: ":8080"
       DATABASE_URL: "postgres://hookd:hookd@postgres:5432/hookd?sslmode=disable"
-      MIGRATION_PATH: "/migrations/001_create_deliveries.sql"
     ports:
       - "8080:8080"
     depends_on:
