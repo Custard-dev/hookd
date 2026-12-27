@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Custard-dev/hookd/internal/store"
 )
@@ -72,6 +73,22 @@ func (f *fakeRepo) List(_ context.Context, status string, _ int) ([]store.Delive
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeRepo) Retry(_ context.Context, id string, now time.Time) (store.Delivery, error) {
+	d, ok := f.items[id]
+	if !ok {
+		return store.Delivery{}, store.ErrNotFound
+	}
+	if d.Status != store.StatusFailed {
+		return store.Delivery{}, store.ErrNotRetryable
+	}
+	d.Status = store.StatusPending
+	d.Attempts = 0
+	d.NextAttemptAt = now
+	d.UpdatedAt = now
+	f.items[id] = d
+	return d, nil
 }
 
 func newTestServer(repo Repository) *Server {
@@ -141,5 +158,51 @@ func TestGetAndList(t *testing.T) {
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/deliveries?status=bogus", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid status filter = %d, want 400", rec.Code)
+	}
+}
+
+func TestRetryDelivery(t *testing.T) {
+	repo := newFakeRepo()
+	d, _, _ := repo.Enqueue(context.Background(), store.EnqueueInput{
+		TargetURL: "https://example.com/hook",
+		Payload:   json.RawMessage(`{"ok":true}`),
+	})
+	srv := newTestServer(repo)
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/deliveries/missing/retry", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing retry status = %d, want 404", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/deliveries/"+d.ID+"/retry", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("pending retry status = %d, want 409", rec.Code)
+	}
+
+	code := 502
+	errMsg := "target returned HTTP 502"
+	d.Status = store.StatusFailed
+	d.Attempts = 5
+	d.LastStatusCode = &code
+	d.LastError = &errMsg
+	repo.items[d.ID] = d
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/deliveries/"+d.ID+"/retry", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("failed retry status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+
+	var got store.Delivery
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode retry response: %v", err)
+	}
+	if got.Status != store.StatusPending || got.Attempts != 0 {
+		t.Fatalf("unexpected retried delivery: %+v", got)
+	}
+	if got.LastError == nil || *got.LastError != errMsg || got.LastStatusCode == nil || *got.LastStatusCode != code {
+		t.Fatalf("retry should keep previous failure details: %+v", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Custard-dev/hookd/internal/store"
 )
@@ -21,6 +22,7 @@ type Repository interface {
 	Enqueue(ctx context.Context, in store.EnqueueInput) (store.Delivery, bool, error)
 	Get(ctx context.Context, id string) (store.Delivery, error)
 	List(ctx context.Context, status string, limit int) ([]store.Delivery, error)
+	Retry(ctx context.Context, id string, now time.Time) (store.Delivery, error)
 }
 
 type Server struct {
@@ -39,6 +41,7 @@ func New(repo Repository, logger *slog.Logger) *Server {
 	s.mux.HandleFunc("POST /deliveries", s.handleCreateDelivery)
 	s.mux.HandleFunc("GET /deliveries", s.handleListDeliveries)
 	s.mux.HandleFunc("GET /deliveries/{id}", s.handleGetDelivery)
+	s.mux.HandleFunc("POST /deliveries/{id}/retry", s.handleRetryDelivery)
 	return s
 }
 
@@ -127,6 +130,25 @@ func (s *Server) handleGetDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) handleRetryDelivery(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	d, err := s.repo.Retry(r.Context(), id, time.Now().UTC())
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "delivery not found")
+		return
+	}
+	if errors.Is(err, store.ErrNotRetryable) {
+		writeError(w, http.StatusConflict, "only failed deliveries can be retried")
+		return
+	}
+	if err != nil {
+		s.logger.Error("retry delivery failed", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "failed to retry delivery")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, d)
 }
 
 func (s *Server) handleListDeliveries(w http.ResponseWriter, r *http.Request) {

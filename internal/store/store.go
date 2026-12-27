@@ -21,7 +21,10 @@ const (
 	StatusFailed    = "failed"
 )
 
-var ErrNotFound = errors.New("delivery not found")
+var (
+	ErrNotFound     = errors.New("delivery not found")
+	ErrNotRetryable = errors.New("delivery is not in failed status")
+)
 
 type Delivery struct {
 	ID             string          `json:"id"`
@@ -212,6 +215,29 @@ func (s *Store) ClaimNext(ctx context.Context, now time.Time, lease time.Duratio
 		return Delivery{}, false, err
 	}
 	return d, true, nil
+}
+
+func (s *Store) Retry(ctx context.Context, id string, now time.Time) (Delivery, error) {
+	d, err := scanDelivery(s.pool.QueryRow(ctx, `
+		UPDATE deliveries
+		SET status = 'pending',
+		    attempts = 0,
+		    next_attempt_at = $2,
+		    updated_at = $2
+		WHERE id = $1 AND status = 'failed'
+		RETURNING id, idempotency_key, target_url, payload, status, attempts, max_attempts,
+		          next_attempt_at, last_status_code, last_error, created_at, updated_at
+	`, id, now))
+	if err == nil {
+		return d, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Delivery{}, err
+	}
+	if _, getErr := s.Get(ctx, id); getErr != nil {
+		return Delivery{}, getErr
+	}
+	return Delivery{}, ErrNotRetryable
 }
 
 func (s *Store) MarkSucceeded(ctx context.Context, id string, statusCode int, now time.Time) error {

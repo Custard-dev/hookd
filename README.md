@@ -24,6 +24,7 @@ Check delivery status:
 ```sh
 curl http://localhost:8080/deliveries/<id>
 curl "http://localhost:8080/deliveries?status=pending&limit=20"
+curl -i -X POST http://localhost:8080/deliveries/<id>/retry
 curl http://localhost:8080/healthz
 ```
 
@@ -32,6 +33,7 @@ curl http://localhost:8080/healthz
 - `POST /deliveries` - enqueue a delivery (`202 Accepted`, or `200 OK` if `Idempotency-Key` / `idempotency_key` already exists)
 - `GET /deliveries` - list deliveries (`?status=pending|succeeded|failed&limit=1..100`)
 - `GET /deliveries/{id}` - inspect a delivery, attempt count, and last error
+- `POST /deliveries/{id}/retry` - requeue a failed delivery (`202 Accepted`, `409 Conflict` if not failed)
 - `GET /healthz` - checks database connectivity
 
 ## Configuration

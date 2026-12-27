@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -85,5 +86,22 @@ func TestStoreLifecycleAndIdempotency(t *testing.T) {
 	got, err := st.Get(ctx, first.ID)
 	if err != nil || got.Status != StatusFailed {
 		t.Fatalf("final status = %q err=%v, want failed", got.Status, err)
+	}
+
+	retried, err := st.Retry(ctx, first.ID, now)
+	if err != nil {
+		t.Fatalf("retry failed delivery: %v", err)
+	}
+	if retried.Status != StatusPending || retried.Attempts != 0 {
+		t.Fatalf("unexpected retried delivery: %+v", retried)
+	}
+	if retried.LastStatusCode == nil || *retried.LastStatusCode != code || retried.LastError == nil || *retried.LastError != "bad gateway" {
+		t.Fatalf("retry should keep previous failure details: %+v", retried)
+	}
+	if _, err := st.Retry(ctx, first.ID, now); !errors.Is(err, ErrNotRetryable) {
+		t.Fatalf("retry pending delivery err = %v, want ErrNotRetryable", err)
+	}
+	if _, err := st.Retry(ctx, "missing", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("retry missing delivery err = %v, want ErrNotFound", err)
 	}
 }
