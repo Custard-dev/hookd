@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Custard-dev/hookd/internal/netguard"
 	"github.com/Custard-dev/hookd/internal/store"
 )
 
@@ -26,9 +27,14 @@ type Repository interface {
 }
 
 type Server struct {
-	repo   Repository
-	logger *slog.Logger
-	mux    *http.ServeMux
+	repo                Repository
+	logger              *slog.Logger
+	mux                 *http.ServeMux
+	allowPrivateTargets bool
+}
+
+func (s *Server) AllowPrivateTargets(allow bool) {
+	s.allowPrivateTargets = allow
 }
 
 func New(repo Repository, logger *slog.Logger) *Server {
@@ -83,6 +89,16 @@ func (s *Server) handleCreateDelivery(w http.ResponseWriter, r *http.Request) {
 	if !isValidTargetURL(req.TargetURL) {
 		writeError(w, http.StatusBadRequest, "target_url must be an absolute http or https URL")
 		return
+	}
+	if !s.allowPrivateTargets {
+		if err := netguard.CheckURL(r.Context(), req.TargetURL, nil); err != nil {
+			if errors.Is(err, netguard.ErrBlockedTarget) {
+				writeError(w, http.StatusBadRequest, "target_url is not allowed")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "could not resolve target_url host")
+			return
+		}
 	}
 	if len(req.Payload) == 0 || !json.Valid(req.Payload) {
 		writeError(w, http.StatusBadRequest, "payload must be valid JSON")

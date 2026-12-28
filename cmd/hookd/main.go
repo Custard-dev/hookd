@@ -27,6 +27,7 @@ func main() {
 func run(logger *slog.Logger) error {
 	addr := envOr("ADDR", ":8080")
 	dbURL := envOr("DATABASE_URL", "postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable")
+	allowPrivate := os.Getenv("ALLOW_PRIVATE_TARGETS") == "true" || os.Getenv("ALLOW_PRIVATE_TARGETS") == "1"
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -42,7 +43,8 @@ func run(logger *slog.Logger) error {
 	}
 
 	w := worker.New(st, logger, worker.Config{
-		SigningSecret: os.Getenv("SIGNING_SECRET"),
+		SigningSecret:       os.Getenv("SIGNING_SECRET"),
+		AllowPrivateTargets: allowPrivate,
 	})
 	workerDone := make(chan struct{})
 	go func() {
@@ -50,9 +52,11 @@ func run(logger *slog.Logger) error {
 		w.Run(ctx)
 	}()
 
+	handler := api.New(st, logger)
+	handler.AllowPrivateTargets(allowPrivate)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.New(st, logger),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

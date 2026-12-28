@@ -92,7 +92,9 @@ func (f *fakeRepo) Retry(_ context.Context, id string, now time.Time) (store.Del
 }
 
 func newTestServer(repo Repository) *Server {
-	return New(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.AllowPrivateTargets(true)
+	return s
 }
 
 func TestCreateAndIdempotency(t *testing.T) {
@@ -204,5 +206,28 @@ func TestRetryDelivery(t *testing.T) {
 	}
 	if got.LastError == nil || *got.LastError != errMsg || got.LastStatusCode == nil || *got.LastStatusCode != code {
 		t.Fatalf("retry should keep previous failure details: %+v", got)
+	}
+}
+
+func TestCreateBlocksPrivateTargetsByDefault(t *testing.T) {
+	srv := New(newFakeRepo(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for _, target := range []string{
+		"http://127.0.0.1:8080/hook",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[::1]:8080/hook",
+	} {
+		body := fmt.Sprintf(`{"target_url":%q,"payload":{"event":"ping"}}`, target)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/deliveries", bytes.NewBufferString(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("target %s: status = %d, want 400", target, rec.Code)
+		}
+	}
+
+	body := `{"target_url":"https://93.184.216.34/hook","payload":{"event":"ping"}}`
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/deliveries", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("public IP status = %d, want 202: %s", rec.Code, rec.Body.String())
 	}
 }

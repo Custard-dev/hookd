@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Custard-dev/hookd/internal/netguard"
 	"github.com/Custard-dev/hookd/internal/store"
 )
 
@@ -22,13 +23,14 @@ type Queue interface {
 }
 
 type Config struct {
-	PollInterval  time.Duration
-	Lease         time.Duration
-	BaseBackoff   time.Duration
-	MaxBackoff    time.Duration
-	SigningSecret string
-	HTTPClient    *http.Client
-	Now           func() time.Time
+	PollInterval        time.Duration
+	Lease               time.Duration
+	BaseBackoff         time.Duration
+	MaxBackoff          time.Duration
+	SigningSecret       string
+	AllowPrivateTargets bool
+	HTTPClient          *http.Client
+	Now                 func() time.Time
 }
 
 type Worker struct {
@@ -51,7 +53,11 @@ func New(queue Queue, logger *slog.Logger, cfg Config) *Worker {
 		cfg.MaxBackoff = 5 * time.Minute
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+		if cfg.AllowPrivateTargets {
+			cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+		} else {
+			cfg.HTTPClient = netguard.NewSafeHTTPClient(10 * time.Second)
+		}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

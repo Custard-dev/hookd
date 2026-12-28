@@ -43,6 +43,7 @@ curl http://localhost:8080/healthz
 | `ADDR` | `:8080` |
 | `DATABASE_URL` | `postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable` |
 | `SIGNING_SECRET` | _(empty; when set, adds `X-Hookd-Signature: sha256=<hex>`)_ |
+| `ALLOW_PRIVATE_TARGETS` | `false` _(when `true` or `1`, allows loopback, private, and link-local targets)_ |
 
 Prebuilt binaries (with the SQL migration embedded) are available on the [Releases](https://github.com/Custard-dev/hookd/releases) page.
 
@@ -68,4 +69,5 @@ GitHub Actions starts a PostgreSQL 17 service container and runs `go test -race 
 - `ClaimNext` bumps `attempts` and pushes `next_attempt_at` forward atomically as a lease, so a crashed worker does not block a row forever.
 - `Idempotency-Key` is backed by a `UNIQUE` index on `idempotency_key`; duplicate requests return the existing delivery with `200 OK`.
 - Uses standard library `net/http` routing and `log/slog` JSON logging to keep external dependencies down to `pgx`.
-- Trade-offs: migrations are applied from a single SQL file at startup, and authentication / SSRF filtering on `target_url` are not implemented yet.
+- Private, loopback, and link-local `target_url` targets are blocked by default (re-checked at dial time and on redirects); set `ALLOW_PRIVATE_TARGETS=true` for local testing.
+- Trade-offs: migrations are applied from a single SQL file at startup, and authentication is not implemented yet.

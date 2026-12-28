@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,7 +66,7 @@ func TestProcessOneSuccess(t *testing.T) {
 			MaxAttempts: 3,
 		},
 	}
-	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{})
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{AllowPrivateTargets: true})
 	ok, err := w.ProcessOne(context.Background())
 	if err != nil || !ok || !q.succeeded {
 		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
@@ -92,9 +93,10 @@ func TestProcessOneRetryAndBackoff(t *testing.T) {
 		},
 	}
 	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
-		BaseBackoff: time.Second,
-		MaxBackoff:  time.Minute,
-		Now:         func() time.Time { return now },
+		BaseBackoff:         time.Second,
+		MaxBackoff:          time.Minute,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
 	})
 	ok, err := w.ProcessOne(context.Background())
 	if err != nil || !ok || !q.retried {
@@ -127,7 +129,10 @@ func TestProcessOneSignsPayload(t *testing.T) {
 			MaxAttempts: 3,
 		},
 	}
-	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{SigningSecret: secret})
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
+		SigningSecret:       secret,
+		AllowPrivateTargets: true,
+	})
 	ok, err := w.ProcessOne(context.Background())
 	if err != nil || !ok || !q.succeeded {
 		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
@@ -148,5 +153,32 @@ func TestBackoffCapsAtMax(t *testing.T) {
 	})
 	if got := w.backoff(10); got != 10*time.Second {
 		t.Fatalf("backoff(10) = %v, want 10s", got)
+	}
+}
+
+func TestProcessOneBlocksLoopbackByDefault(t *testing.T) {
+	called := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	q := &fakeQueue{
+		next: &store.Delivery{
+			ID:          "deliv-ssrf",
+			TargetURL:   target.URL,
+			Payload:     json.RawMessage(`{"a":1}`),
+			Attempts:    1,
+			MaxAttempts: 3,
+		},
+	}
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{})
+	ok, err := w.ProcessOne(context.Background())
+	if err != nil || !ok || !q.retried || called {
+		t.Fatalf("ok=%v err=%v retried=%v called=%v", ok, err, q.retried, called)
+	}
+	if !strings.Contains(q.lastErr, "disallowed IP") {
+		t.Fatalf("lastErr = %q, want disallowed IP error", q.lastErr)
 	}
 }
