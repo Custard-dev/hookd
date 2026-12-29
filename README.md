@@ -59,6 +59,10 @@ curl http://localhost:8080/metrics
 
 Prebuilt binaries (with the SQL migration embedded) are available on the [Releases](https://github.com/Custard-dev/hookd/releases) page.
 
+## Kubernetes
+
+Minimal manifests for running `hookd` with 2 replicas, non-root `securityContext`, and `/healthz` probes are in [`deploy/k8s/`](deploy/k8s/README.md).
+
 ## Testing
 
 Unit tests run without a database:
