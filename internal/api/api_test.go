@@ -231,3 +231,38 @@ func TestCreateBlocksPrivateTargetsByDefault(t *testing.T) {
 		t.Fatalf("public IP status = %d, want 202: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAPIKeyAuth(t *testing.T) {
+	repo := newFakeRepo()
+	srv := newTestServer(repo)
+	srv.SetAPIKey("test-secret")
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("healthz without auth = %d, want 200", rec.Code)
+	}
+
+	for _, auth := range []string{"", "Bearer wrong", "Basic dGVzdDpzZWNyZXQ="} {
+		req := httptest.NewRequest(http.MethodGet, "/deliveries", nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("auth %q: status = %d, want 401", auth, rec.Code)
+		}
+		if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+			t.Errorf("auth %q: WWW-Authenticate = %q, want Bearer", auth, got)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/deliveries", bytes.NewBufferString(`{"target_url":"https://example.com/hook","payload":{"ok":true}}`))
+	req.Header.Set("Authorization", "Bearer test-secret")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("valid bearer POST status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,10 +32,15 @@ type Server struct {
 	logger              *slog.Logger
 	mux                 *http.ServeMux
 	allowPrivateTargets bool
+	apiKey              string
 }
 
 func (s *Server) AllowPrivateTargets(allow bool) {
 	s.allowPrivateTargets = allow
+}
+
+func (s *Server) SetAPIKey(key string) {
+	s.apiKey = key
 }
 
 func New(repo Repository, logger *slog.Logger) *Server {
@@ -52,6 +58,16 @@ func New(repo Repository, logger *slog.Logger) *Server {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.apiKey != "" && r.URL.Path != "/healthz" {
+		const prefix = "Bearer "
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, prefix) ||
+			subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), []byte(s.apiKey)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+	}
 	s.mux.ServeHTTP(w, r)
 }
 

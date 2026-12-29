@@ -54,6 +54,7 @@ func run(logger *slog.Logger) error {
 
 	handler := api.New(st, logger)
 	handler.AllowPrivateTargets(allowPrivate)
+	handler.SetAPIKey(os.Getenv("API_KEY"))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
