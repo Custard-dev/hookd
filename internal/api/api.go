@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Custard-dev/hookd/internal/metrics"
 	"github.com/Custard-dev/hookd/internal/netguard"
 	"github.com/Custard-dev/hookd/internal/store"
 )
@@ -33,6 +34,7 @@ type Server struct {
 	mux                 *http.ServeMux
 	allowPrivateTargets bool
 	apiKey              string
+	metrics             *metrics.Registry
 }
 
 func (s *Server) AllowPrivateTargets(allow bool) {
@@ -43,6 +45,10 @@ func (s *Server) SetAPIKey(key string) {
 	s.apiKey = key
 }
 
+func (s *Server) SetMetrics(m *metrics.Registry) {
+	s.metrics = m
+}
+
 func New(repo Repository, logger *slog.Logger) *Server {
 	s := &Server{
 		repo:   repo,
@@ -50,6 +56,7 @@ func New(repo Repository, logger *slog.Logger) *Server {
 		mux:    http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("POST /deliveries", s.handleCreateDelivery)
 	s.mux.HandleFunc("GET /deliveries", s.handleListDeliveries)
 	s.mux.HandleFunc("GET /deliveries/{id}", s.handleGetDelivery)
@@ -58,17 +65,32 @@ func New(repo Repository, logger *slog.Logger) *Server {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.metrics != nil {
+		s.metrics.HTTPRequests.Add(1)
+	}
 	if s.apiKey != "" && r.URL.Path != "/healthz" {
 		const prefix = "Bearer "
 		auth := r.Header.Get("Authorization")
 		if !strings.HasPrefix(auth, prefix) ||
 			subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), []byte(s.apiKey)) != 1 {
+			if s.metrics != nil {
+				s.metrics.HTTPUnauthorized.Add(1)
+			}
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	if s.metrics == nil {
+		writeError(w, http.StatusNotFound, "metrics disabled")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	s.metrics.WritePrometheus(w)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +165,11 @@ func (s *Server) handleCreateDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status := http.StatusAccepted
-	if !created {
+	if created {
+		if s.metrics != nil {
+			s.metrics.DeliveriesEnqueued.Add(1)
+		}
+	} else {
 		status = http.StatusOK
 	}
 	writeJSON(w, status, d)
@@ -179,6 +205,9 @@ func (s *Server) handleRetryDelivery(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("retry delivery failed", "id", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "failed to retry delivery")
 		return
+	}
+	if s.metrics != nil {
+		s.metrics.DeliveriesRetried.Add(1)
 	}
 	writeJSON(w, http.StatusAccepted, d)
 }

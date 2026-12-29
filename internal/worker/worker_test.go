@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Custard-dev/hookd/internal/metrics"
 	"github.com/Custard-dev/hookd/internal/store"
 )
 
@@ -66,13 +67,17 @@ func TestProcessOneSuccess(t *testing.T) {
 			MaxAttempts: 3,
 		},
 	}
-	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{AllowPrivateTargets: true})
+	reg := metrics.New()
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{AllowPrivateTargets: true, Metrics: reg})
 	ok, err := w.ProcessOne(context.Background())
 	if err != nil || !ok || !q.succeeded {
 		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
 	}
 	if gotHeader != "deliv-1" {
 		t.Fatalf("X-Hookd-Delivery-ID = %q, want deliv-1", gotHeader)
+	}
+	if got := reg.DeliveriesSucceeded.Load(); got != 1 {
+		t.Fatalf("DeliveriesSucceeded = %d, want 1", got)
 	}
 }
 
@@ -92,10 +97,12 @@ func TestProcessOneRetryAndBackoff(t *testing.T) {
 			MaxAttempts: 5,
 		},
 	}
+	reg := metrics.New()
 	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
 		BaseBackoff:         time.Second,
 		MaxBackoff:          time.Minute,
 		AllowPrivateTargets: true,
+		Metrics:             reg,
 		Now:                 func() time.Time { return now },
 	})
 	ok, err := w.ProcessOne(context.Background())
@@ -107,6 +114,9 @@ func TestProcessOneRetryAndBackoff(t *testing.T) {
 	}
 	if want := now.Add(4 * time.Second); !q.nextAttempt.Equal(want) {
 		t.Fatalf("nextAttempt = %v, want %v", q.nextAttempt, want)
+	}
+	if got := reg.DeliveriesFailed.Load(); got != 1 {
+		t.Fatalf("DeliveriesFailed = %d, want 1", got)
 	}
 }
 
@@ -173,12 +183,16 @@ func TestProcessOneBlocksLoopbackByDefault(t *testing.T) {
 			MaxAttempts: 3,
 		},
 	}
-	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{})
+	reg := metrics.New()
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{Metrics: reg})
 	ok, err := w.ProcessOne(context.Background())
 	if err != nil || !ok || !q.retried || called {
 		t.Fatalf("ok=%v err=%v retried=%v called=%v", ok, err, q.retried, called)
 	}
 	if !strings.Contains(q.lastErr, "disallowed IP") {
 		t.Fatalf("lastErr = %q, want disallowed IP error", q.lastErr)
+	}
+	if got := reg.DeliveriesFailed.Load(); got != 1 {
+		t.Fatalf("DeliveriesFailed = %d, want 1", got)
 	}
 }

@@ -35,6 +35,7 @@ curl http://localhost:8080/deliveries/<id>
 curl "http://localhost:8080/deliveries?status=pending&limit=20"
 curl -i -X POST http://localhost:8080/deliveries/<id>/retry
 curl http://localhost:8080/healthz
+curl http://localhost:8080/metrics
 ```
 
 ## API
@@ -44,6 +45,7 @@ curl http://localhost:8080/healthz
 - `GET /deliveries/{id}` - inspect a delivery, attempt count, and last error
 - `POST /deliveries/{id}/retry` - requeue a failed delivery (`202 Accepted`, `409 Conflict` if not failed)
 - `GET /healthz` - checks database connectivity (always unauthenticated)
+- `GET /metrics` - Prometheus text format counters (`hookd_deliveries_*_total`, `hookd_http_*_total`)
 
 ## Configuration
 

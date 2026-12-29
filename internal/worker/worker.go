@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Custard-dev/hookd/internal/metrics"
 	"github.com/Custard-dev/hookd/internal/netguard"
 	"github.com/Custard-dev/hookd/internal/store"
 )
@@ -31,6 +32,7 @@ type Config struct {
 	AllowPrivateTargets bool
 	HTTPClient          *http.Client
 	Now                 func() time.Time
+	Metrics             *metrics.Registry
 }
 
 type Worker struct {
@@ -97,6 +99,9 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.TargetURL, bytes.NewReader(d.Payload))
 	if err != nil {
+		if w.cfg.Metrics != nil {
+			w.cfg.Metrics.DeliveriesFailed.Add(1)
+		}
 		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), now.Add(w.backoff(d.Attempts)), now)
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -108,6 +113,9 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	resp, err := w.cfg.HTTPClient.Do(req)
 	finishedAt := w.cfg.Now().UTC()
 	if err != nil {
+		if w.cfg.Metrics != nil {
+			w.cfg.Metrics.DeliveriesFailed.Add(1)
+		}
 		w.logger.Warn("delivery failed", "id", d.ID, "attempt", d.Attempts, "err", err)
 		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
 	}
@@ -115,10 +123,16 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if w.cfg.Metrics != nil {
+			w.cfg.Metrics.DeliveriesSucceeded.Add(1)
+		}
 		w.logger.Info("delivery succeeded", "id", d.ID, "status", resp.StatusCode, "attempt", d.Attempts)
 		return true, w.queue.MarkSucceeded(dbCtx, d.ID, resp.StatusCode, finishedAt)
 	}
 
+	if w.cfg.Metrics != nil {
+		w.cfg.Metrics.DeliveriesFailed.Add(1)
+	}
 	code := resp.StatusCode
 	errMsg := fmt.Sprintf("target returned HTTP %d", code)
 	w.logger.Warn("delivery non-2xx", "id", d.ID, "status", code, "attempt", d.Attempts)

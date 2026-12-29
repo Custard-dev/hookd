@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Custard-dev/hookd/internal/api"
+	"github.com/Custard-dev/hookd/internal/metrics"
 	"github.com/Custard-dev/hookd/internal/store"
 	"github.com/Custard-dev/hookd/internal/worker"
 	"github.com/Custard-dev/hookd/migrations"
@@ -42,9 +43,11 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	reg := metrics.New()
 	w := worker.New(st, logger, worker.Config{
 		SigningSecret:       os.Getenv("SIGNING_SECRET"),
 		AllowPrivateTargets: allowPrivate,
+		Metrics:             reg,
 	})
 	workerDone := make(chan struct{})
 	go func() {
@@ -55,6 +58,7 @@ func run(logger *slog.Logger) error {
 	handler := api.New(st, logger)
 	handler.AllowPrivateTargets(allowPrivate)
 	handler.SetAPIKey(os.Getenv("API_KEY"))
+	handler.SetMetrics(reg)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

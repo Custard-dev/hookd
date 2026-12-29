@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Custard-dev/hookd/internal/metrics"
 	"github.com/Custard-dev/hookd/internal/store"
 )
 
@@ -264,5 +265,47 @@ func TestAPIKeyAuth(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("valid bearer POST status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	reg := metrics.New()
+	srv := newTestServer(newFakeRepo())
+	srv.SetMetrics(reg)
+	srv.SetAPIKey("test-secret")
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("metrics without auth = %d, want 401", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/deliveries", bytes.NewBufferString(`{"target_url":"https://example.com/hook","payload":{"ok":true}}`))
+	req.Header.Set("Authorization", "Bearer test-secret")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer test-secret")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/plain; version=0.0.4; charset=utf-8" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"hookd_deliveries_enqueued_total 1",
+		"hookd_http_requests_total 3",
+		"hookd_http_unauthorized_total 1",
+	} {
+		if !bytes.Contains([]byte(body), []byte(want)) {
+			t.Errorf("metrics body missing %q:\n%s", want, body)
+		}
 	}
 }
