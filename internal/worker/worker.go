@@ -110,18 +110,22 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	}
 
 	resp, err := w.cfg.HTTPClient.Do(req)
-	finishedAt := w.cfg.Now().UTC()
-	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	if err != nil {
+		finishedAt := w.cfg.Now().UTC()
 		if w.cfg.Metrics != nil {
 			w.cfg.Metrics.DeliveriesFailed.Add(1)
 		}
 		w.logger.Warn("delivery failed", "id", d.ID, "attempt", d.Attempts, "err", err)
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	finishedAt := w.cfg.Now().UTC()
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if w.cfg.Metrics != nil {

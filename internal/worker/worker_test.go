@@ -199,16 +199,20 @@ func TestProcessOneBlocksLoopbackByDefault(t *testing.T) {
 	}
 }
 
-func TestDBTimeoutStartsAfterHTTPDo(t *testing.T) {
+func TestDBTimeoutStartsBeforeDBWrite(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(150 * time.Millisecond)
 		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write([]byte("ok"))
 	}))
 	defer target.Close()
 
 	q := &fakeQueue{
 		next: &store.Delivery{
-			ID:          "deliv-slow",
+			ID:          "deliv-slow-body",
 			TargetURL:   target.URL,
 			Payload:     json.RawMessage(`{"a":1}`),
 			Attempts:    1,
@@ -221,6 +225,6 @@ func TestDBTimeoutStartsAfterHTTPDo(t *testing.T) {
 		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
 	}
 	if rem := time.Until(q.dbDeadline); rem < 4900*time.Millisecond {
-		t.Fatalf("dbCtx remaining = %v, want close to 5s after HTTP Do", rem)
+		t.Fatalf("dbCtx remaining = %v, want close to 5s after reading body", rem)
 	}
 }
