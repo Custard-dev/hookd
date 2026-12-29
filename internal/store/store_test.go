@@ -25,13 +25,30 @@ func openTestStore(t *testing.T) *Store {
 	}
 	t.Cleanup(st.Close)
 
-	if err := st.Migrate(ctx, migrations.Files, "001_create_deliveries.sql"); err != nil {
+	if err := st.Migrate(ctx, migrations.Files); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, err := st.pool.Exec(ctx, "TRUNCATE TABLE deliveries"); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	return st
+}
+
+func TestMigrateRecordsVersionsAndIsIdempotent(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	if err := st.Migrate(ctx, migrations.Files); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+
+	var count int
+	if err := st.pool.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = '001_create_deliveries.sql'`).Scan(&count); err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("schema_migrations count = %d, want 1", count)
+	}
 }
 
 func TestStoreLifecycleAndIdempotency(t *testing.T) {

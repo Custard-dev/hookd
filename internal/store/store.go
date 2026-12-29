@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -74,11 +75,13 @@ func (s *Store) Ping(ctx context.Context) error {
 
 const migrateLockID int64 = 0x686f6f6b64 // "hookd"
 
-func (s *Store) Migrate(ctx context.Context, fsys fs.FS, name string) error {
-	sqlBytes, err := fs.ReadFile(fsys, name)
+func (s *Store) Migrate(ctx context.Context, fsys fs.FS) error {
+	names, err := fs.Glob(fsys, "*.sql")
 	if err != nil {
-		return fmt.Errorf("read migration %s: %w", name, err)
+		return fmt.Errorf("list migrations: %w", err)
 	}
+	sort.Strings(names)
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin migration tx: %w", err)
@@ -88,11 +91,37 @@ func (s *Store) Migrate(ctx context.Context, fsys fs.FS, name string) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrateLockID); err != nil {
 		return fmt.Errorf("acquire migration lock: %w", err)
 	}
-	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-		return fmt.Errorf("apply migration %s: %w", name, err)
+	if _, err := tx.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version    TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
 	}
+
+	for _, name := range names {
+		var applied bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&applied); err != nil {
+			return fmt.Errorf("check migration %s: %w", name, err)
+		}
+		if applied {
+			continue
+		}
+		sqlBytes, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
+			return fmt.Errorf("apply migration %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, name); err != nil {
+			return fmt.Errorf("record migration %s: %w", name, err)
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit migration %s: %w", name, err)
+		return fmt.Errorf("commit migrations: %w", err)
 	}
 	return nil
 }

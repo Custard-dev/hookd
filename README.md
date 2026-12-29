@@ -86,4 +86,5 @@ GitHub Actions starts a PostgreSQL 17 service container and runs `go test -race 
 - `Idempotency-Key` is backed by a `UNIQUE` index on `idempotency_key`; duplicate requests return the existing delivery with `200 OK`.
 - Uses standard library `net/http` routing and `log/slog` JSON logging to keep external dependencies down to `pgx`.
 - Private, loopback, and link-local `target_url` targets are blocked by default (re-checked at dial time and on redirects); set `ALLOW_PRIVATE_TARGETS=true` for local testing.
-- Trade-offs: migrations are applied from a single SQL file at startup, and `API_KEY` is a single shared bearer token (no per-client keys or scopes).
+- Startup migrations run under `pg_advisory_xact_lock` and track applied versions in `schema_migrations`, so multiple pods can boot safely against the same database without adding a migration tool dependency.
+- Trade-offs: `API_KEY` is a single shared bearer token (no per-client keys or scopes), and migrations are forward-only (no automatic down migrations).

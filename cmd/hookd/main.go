@@ -39,7 +39,7 @@ func run(logger *slog.Logger) error {
 	}
 	defer st.Close()
 
-	if err := st.Migrate(ctx, migrations.Files, "001_create_deliveries.sql"); err != nil {
+	if err := st.Migrate(ctx, migrations.Files); err != nil {
 		return err
 	}
 
