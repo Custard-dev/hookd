@@ -1,6 +1,6 @@
 # Terraform (Cloud Run)
 
-Minimal Cloud Run v2 configuration for `hookd`. It is kept as a reference and validated offline with `terraform fmt` and `terraform validate` (not applied automatically).
+Minimal Cloud Run v2 configuration for `hookd`, validated offline with `terraform fmt` and `terraform validate` (not applied automatically).
 
 - Creates a dedicated runtime service account with `secretAccessor` access only to the configured Secret Manager secrets.
 - Mounts `DATABASE_URL` (required) and `API_KEY` / `SIGNING_SECRET` (optional) from Secret Manager.
