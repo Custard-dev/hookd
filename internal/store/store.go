@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,7 +79,6 @@ func (s *Store) Migrate(ctx context.Context, fsys fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("list migrations: %w", err)
 	}
-	sort.Strings(names)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
