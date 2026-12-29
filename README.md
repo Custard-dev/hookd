@@ -63,6 +63,8 @@ Prebuilt binaries (with the SQL migration embedded) are available on the [Releas
 
 Minimal manifests for running `hookd` with 2 replicas, non-root `securityContext`, and `/healthz` probes are in [`deploy/k8s/`](deploy/k8s/README.md).
 
+A minimal Cloud Run v2 Terraform config (validated offline with `terraform validate`) is in [`deploy/terraform/`](deploy/terraform/README.md).
+
 ## Testing
 
 Unit tests run without a database:

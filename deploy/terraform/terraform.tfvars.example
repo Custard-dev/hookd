@@ -1,0 +1,6 @@
+project_id             = "your-gcp-project-id"
+region                 = "asia-northeast1"
+image                  = "asia-northeast1-docker.pkg.dev/your-gcp-project-id/hookd/hookd:v0.8.0"
+database_url_secret_id = "hookd-database-url"
+# api_key_secret_id    = "hookd-api-key"
+# signing_secret_id    = "hookd-signing-secret"
