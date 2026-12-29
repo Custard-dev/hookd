@@ -94,14 +94,13 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.TargetURL, bytes.NewReader(d.Payload))
 	if err != nil {
 		if w.cfg.Metrics != nil {
 			w.cfg.Metrics.DeliveriesFailed.Add(1)
 		}
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), now.Add(w.backoff(d.Attempts)), now)
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -112,6 +111,8 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 
 	resp, err := w.cfg.HTTPClient.Do(req)
 	finishedAt := w.cfg.Now().UTC()
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if err != nil {
 		if w.cfg.Metrics != nil {
 			w.cfg.Metrics.DeliveriesFailed.Add(1)

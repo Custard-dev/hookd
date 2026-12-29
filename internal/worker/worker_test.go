@@ -25,6 +25,7 @@ type fakeQueue struct {
 	lastCode    *int
 	lastErr     string
 	nextAttempt time.Time
+	dbDeadline  time.Time
 }
 
 func (q *fakeQueue) ClaimNext(context.Context, time.Time, time.Duration) (store.Delivery, bool, error) {
@@ -36,9 +37,10 @@ func (q *fakeQueue) ClaimNext(context.Context, time.Time, time.Duration) (store.
 	return d, true, nil
 }
 
-func (q *fakeQueue) MarkSucceeded(_ context.Context, _ string, code int, _ time.Time) error {
+func (q *fakeQueue) MarkSucceeded(ctx context.Context, _ string, code int, _ time.Time) error {
 	q.succeeded = true
 	q.lastCode = &code
+	q.dbDeadline, _ = ctx.Deadline()
 	return nil
 }
 
@@ -194,5 +196,31 @@ func TestProcessOneBlocksLoopbackByDefault(t *testing.T) {
 	}
 	if got := reg.DeliveriesFailed.Load(); got != 1 {
 		t.Fatalf("DeliveriesFailed = %d, want 1", got)
+	}
+}
+
+func TestDBTimeoutStartsAfterHTTPDo(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	q := &fakeQueue{
+		next: &store.Delivery{
+			ID:          "deliv-slow",
+			TargetURL:   target.URL,
+			Payload:     json.RawMessage(`{"a":1}`),
+			Attempts:    1,
+			MaxAttempts: 3,
+		},
+	}
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{AllowPrivateTargets: true})
+	ok, err := w.ProcessOne(context.Background())
+	if err != nil || !ok || !q.succeeded {
+		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
+	}
+	if rem := time.Until(q.dbDeadline); rem < 4900*time.Millisecond {
+		t.Fatalf("dbCtx remaining = %v, want close to 5s after HTTP Do", rem)
 	}
 }
