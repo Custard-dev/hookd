@@ -72,13 +72,27 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
 }
 
+const migrateLockID int64 = 0x686f6f6b64 // "hookd"
+
 func (s *Store) Migrate(ctx context.Context, fsys fs.FS, name string) error {
 	sqlBytes, err := fs.ReadFile(fsys, name)
 	if err != nil {
 		return fmt.Errorf("read migration %s: %w", name, err)
 	}
-	if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin migration tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrateLockID); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
 		return fmt.Errorf("apply migration %s: %w", name, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migration %s: %w", name, err)
 	}
 	return nil
 }
