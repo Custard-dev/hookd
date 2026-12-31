@@ -59,13 +59,13 @@ curl http://localhost:8080/metrics
 | `SIGNING_SECRET` | _(empty; when set, adds `X-Hookd-Signature: sha256=<hex>`)_ |
 | `ALLOW_PRIVATE_TARGETS` | `false` _(when `true` or `1`, allows loopback, private, and link-local targets)_ |
 
-Prebuilt binaries (with the SQL migration embedded) are available on the [Releases](https://github.com/Custard-dev/hookd/releases) page.
+Prebuilt binaries (with SQL migrations embedded) are available on the [Releases](https://github.com/Custard-dev/hookd/releases) page.
 
-## Kubernetes
+## Deploy
 
-Minimal manifests for running `hookd` with 2 replicas, non-root `securityContext`, and `/healthz` probes are in [`deploy/k8s/`](deploy/k8s/README.md).
+Kubernetes manifests for running `hookd` with 2 replicas, non-root `securityContext`, and `/healthz` probes are in [`deploy/k8s/`](deploy/k8s/README.md).
 
-A minimal Cloud Run v2 Terraform config (validated offline with `terraform validate`) is in [`deploy/terraform/`](deploy/terraform/README.md).
+A Cloud Run v2 Terraform config (validated offline with `terraform validate`) is in [`deploy/terraform/`](deploy/terraform/README.md).
 
 ## Testing
 
@@ -90,5 +90,5 @@ GitHub Actions starts a PostgreSQL 17 service container and runs `go test -race 
 - `Idempotency-Key` is backed by a `UNIQUE` index on `idempotency_key`; duplicate requests return the existing delivery with `200 OK`.
 - Uses standard library `net/http` routing and `log/slog` JSON logging to keep external dependencies down to `pgx`.
 - Private, loopback, and link-local `target_url` targets are blocked by default (re-checked at dial time and on redirects); set `ALLOW_PRIVATE_TARGETS=true` for local testing.
-- Startup migrations run under `pg_advisory_xact_lock` and track applied versions in `schema_migrations`, so multiple pods can boot safely against the same database without adding a migration tool dependency.
+- Startup migrations run under `pg_advisory_xact_lock` and track applied versions in `schema_migrations`, so multiple pods can start against the same database.
 - Trade-offs: `API_KEY` is a single shared bearer token (no per-client keys or scopes), and migrations are forward-only (no automatic down migrations).
