@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="hookd logo" width="72" height="72">
+
 # hookd
 
 Webhook delivery and retry service written in Go and PostgreSQL.

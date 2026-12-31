@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="hookd logo">
+  <g fill="none" stroke="#00ADD8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="35" cy="33" r="11"/>
+    <path d="M 35 44 L 35 105"/>
+    <path d="M 35 73 A 26 26 0 0 1 87 73 L 87 99"/>
+    <path d="M 71 83 L 87 99 L 103 83"/>
+  </g>
+</svg>
