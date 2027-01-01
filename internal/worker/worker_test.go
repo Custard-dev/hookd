@@ -6,11 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,5 +235,122 @@ func TestDBTimeoutStartsBeforeDBWrite(t *testing.T) {
 	}
 	if q.lastDur < 100*time.Millisecond {
 		t.Fatalf("attempt duration = %v, want >= 100ms", q.lastDur)
+	}
+}
+
+type concurrentQueue struct {
+	mu      sync.Mutex
+	pending []store.Delivery
+	done    []string
+}
+
+func (q *concurrentQueue) ClaimNext(context.Context, time.Time, time.Duration) (store.Delivery, bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.pending) == 0 {
+		return store.Delivery{}, false, nil
+	}
+	d := q.pending[0]
+	q.pending = q.pending[1:]
+	return d, true, nil
+}
+
+func (q *concurrentQueue) MarkSucceeded(_ context.Context, d store.Delivery, _ int, _ time.Duration, _ time.Time) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.done = append(q.done, d.ID)
+	return nil
+}
+
+func (q *concurrentQueue) MarkRetryOrFailed(_ context.Context, _ store.Delivery, _ *int, _ string, _ time.Duration, _ time.Time, _ time.Time) error {
+	return nil
+}
+
+func TestRunConcurrentDelivery(t *testing.T) {
+	const total = 4
+	var inFlight, maxInFlight atomic.Int32
+	allArrived := make(chan struct{})
+	var arrived atomic.Int32
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if arrived.Add(1) == total {
+			close(allArrived)
+		}
+		select {
+		case <-allArrived:
+		case <-time.After(2 * time.Second):
+		}
+		inFlight.Add(-1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	pending := make([]store.Delivery, total)
+	for i := range total {
+		pending[i] = store.Delivery{
+			ID:          fmt.Sprintf("deliv-%d", i),
+			TargetURL:   target.URL,
+			Payload:     json.RawMessage(`{"ok":true}`),
+			Attempts:    1,
+			MaxAttempts: 3,
+		}
+	}
+	q := &concurrentQueue{pending: pending}
+	reg := metrics.New()
+	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
+		Concurrency:         total,
+		PollInterval:        10 * time.Millisecond,
+		AllowPrivateTargets: true,
+		Metrics:             reg,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(ctx)
+	}()
+
+	select {
+	case <-allArrived:
+	case <-time.After(3 * time.Second):
+		cancel()
+		<-done
+		t.Fatalf("timed out waiting for %d concurrent deliveries (maxInFlight=%d)", total, maxInFlight.Load())
+	}
+
+	// Let the workers persist MarkSucceeded for all in-flight requests before cancelling.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		q.mu.Lock()
+		completed := len(q.done)
+		q.mu.Unlock()
+		if completed == total {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancel()
+	<-done
+
+	if maxInFlight.Load() != total {
+		t.Fatalf("maxInFlight = %d, want %d", maxInFlight.Load(), total)
+	}
+	q.mu.Lock()
+	completed := len(q.done)
+	q.mu.Unlock()
+	if completed != total {
+		t.Fatalf("completed deliveries = %d, want %d", completed, total)
+	}
+	if got := reg.DeliveriesSucceeded.Load(); got != total {
+		t.Fatalf("DeliveriesSucceeded = %d, want %d", got, total)
 	}
 }

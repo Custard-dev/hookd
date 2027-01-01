@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -29,6 +31,10 @@ func run(logger *slog.Logger) error {
 	addr := envOr("ADDR", ":8080")
 	dbURL := envOr("DATABASE_URL", "postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable")
 	allowPrivate := os.Getenv("ALLOW_PRIVATE_TARGETS") == "true" || os.Getenv("ALLOW_PRIVATE_TARGETS") == "1"
+	workerConcurrency, err := parseWorkerConcurrency(os.Getenv("WORKER_CONCURRENCY"))
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -45,6 +51,7 @@ func run(logger *slog.Logger) error {
 
 	reg := metrics.New()
 	w := worker.New(st, logger, worker.Config{
+		Concurrency:         workerConcurrency,
 		SigningSecret:       os.Getenv("SIGNING_SECRET"),
 		AllowPrivateTargets: allowPrivate,
 		Metrics:             reg,
@@ -70,7 +77,7 @@ func run(logger *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("server listening", "addr", addr)
+		logger.Info("server listening", "addr", addr, "worker_concurrency", workerConcurrency)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -94,6 +101,17 @@ func run(logger *slog.Logger) error {
 	<-workerDone
 	logger.Info("shutdown complete")
 	return nil
+}
+
+func parseWorkerConcurrency(raw string) (int, error) {
+	if raw == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("WORKER_CONCURRENCY must be a positive integer, got %q", raw)
+	}
+	return n, nil
 }
 
 func envOr(key, fallback string) string {

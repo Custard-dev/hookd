@@ -60,6 +60,7 @@ curl http://localhost:8080/metrics
 | `API_KEY` | _(empty; when set, requires `Authorization: Bearer <API_KEY>` except on `/healthz`)_ |
 | `SIGNING_SECRET` | _(empty; when set, adds `X-Hookd-Signature: sha256=<hex>`)_ |
 | `ALLOW_PRIVATE_TARGETS` | `false` _(when `true` or `1`, allows loopback, private, and link-local targets)_ |
+| `WORKER_CONCURRENCY` | `1` _(number of concurrent worker loops polling PostgreSQL)_ |
 
 Prebuilt binaries (with SQL migrations embedded) are available on the [Releases](https://github.com/Custard-dev/hookd/releases) page.
 

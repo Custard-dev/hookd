@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Custard-dev/hookd/internal/metrics"
@@ -24,6 +25,7 @@ type Queue interface {
 }
 
 type Config struct {
+	Concurrency         int
 	PollInterval        time.Duration
 	Lease               time.Duration
 	BaseBackoff         time.Duration
@@ -42,6 +44,9 @@ type Worker struct {
 }
 
 func New(queue Queue, logger *slog.Logger, cfg Config) *Worker {
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = 1
+	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 500 * time.Millisecond
 	}
@@ -68,6 +73,22 @@ func New(queue Queue, logger *slog.Logger, cfg Config) *Worker {
 }
 
 func (w *Worker) Run(ctx context.Context) {
+	if w.cfg.Concurrency == 1 {
+		w.runLoop(ctx)
+		return
+	}
+	var wg sync.WaitGroup
+	for range w.cfg.Concurrency {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.runLoop(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func (w *Worker) runLoop(ctx context.Context) {
 	ticker := time.NewTicker(w.cfg.PollInterval)
 	defer ticker.Stop()
 
@@ -75,6 +96,9 @@ func (w *Worker) Run(ctx context.Context) {
 		processed, err := w.ProcessOne(ctx)
 		if err != nil && ctx.Err() == nil {
 			w.logger.Error("worker iteration failed", "err", err)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if processed {
 			continue
