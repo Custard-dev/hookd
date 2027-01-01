@@ -70,6 +70,16 @@ Kubernetes manifests for running `hookd` with 2 replicas, non-root `securityCont
 
 A Cloud Run v2 Terraform config (validated offline with `terraform validate`) is in [`deploy/terraform/`](deploy/terraform/README.md).
 
+## Observability
+
+Start `hookd` together with Prometheus (scraping `/metrics` and loading alert rules from `deploy/observability/alerts.yml`):
+
+```sh
+docker compose --profile observability up --build
+```
+
+Prometheus is exposed at `http://localhost:9090`. Alert triage steps are in [`docs/runbook.md`](docs/runbook.md).
+
 ## Testing
 
 Unit tests run without a database:

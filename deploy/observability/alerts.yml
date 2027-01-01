@@ -1,0 +1,35 @@
+groups:
+  - name: hookd
+    rules:
+      - alert: HookdDown
+        expr: up{job="hookd"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: hookd instance is down
+          description: Prometheus cannot scrape {{ $labels.instance }} for more than 1 minute.
+
+      - alert: HookdDeliveryFailureRateHigh
+        expr: >
+          (
+            rate(hookd_deliveries_failed_total[5m])
+            / (rate(hookd_deliveries_succeeded_total[5m]) + rate(hookd_deliveries_failed_total[5m]))
+          ) > 0.1
+          and
+          (rate(hookd_deliveries_succeeded_total[5m]) + rate(hookd_deliveries_failed_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: High webhook delivery failure rate
+          description: More than 10% of delivery attempts failed over the last 5 minutes on {{ $labels.instance }}.
+
+      - alert: HookdUnauthorizedSpike
+        expr: rate(hookd_http_unauthorized_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Spike in unauthorized HTTP requests
+          description: hookd rejected more than 1 unauthorized request/s over the last 5 minutes on {{ $labels.instance }}.
