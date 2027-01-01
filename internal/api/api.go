@@ -25,6 +25,7 @@ type Repository interface {
 	Enqueue(ctx context.Context, in store.EnqueueInput) (store.Delivery, bool, error)
 	Get(ctx context.Context, id string) (store.Delivery, error)
 	List(ctx context.Context, status string, limit int) ([]store.Delivery, error)
+	ListAttempts(ctx context.Context, deliveryID string) ([]store.Attempt, error)
 	Retry(ctx context.Context, id string, now time.Time) (store.Delivery, error)
 }
 
@@ -60,6 +61,7 @@ func New(repo Repository, logger *slog.Logger) *Server {
 	s.mux.HandleFunc("POST /deliveries", s.handleCreateDelivery)
 	s.mux.HandleFunc("GET /deliveries", s.handleListDeliveries)
 	s.mux.HandleFunc("GET /deliveries/{id}", s.handleGetDelivery)
+	s.mux.HandleFunc("GET /deliveries/{id}/attempts", s.handleListAttempts)
 	s.mux.HandleFunc("POST /deliveries/{id}/retry", s.handleRetryDelivery)
 	return s
 }
@@ -188,6 +190,21 @@ func (s *Server) handleGetDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) handleListAttempts(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	attempts, err := s.repo.ListAttempts(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "delivery not found")
+		return
+	}
+	if err != nil {
+		s.logger.Error("list attempts failed", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "failed to list attempts")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attempts": attempts})
 }
 
 func (s *Server) handleRetryDelivery(w http.ResponseWriter, r *http.Request) {

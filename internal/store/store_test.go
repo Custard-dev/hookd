@@ -28,7 +28,7 @@ func openTestStore(t *testing.T) *Store {
 	if err := st.Migrate(ctx, migrations.Files); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := st.pool.Exec(ctx, "TRUNCATE TABLE deliveries"); err != nil {
+	if _, err := st.pool.Exec(ctx, "TRUNCATE TABLE deliveries CASCADE"); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	return st
@@ -43,11 +43,11 @@ func TestMigrateRecordsVersionsAndIsIdempotent(t *testing.T) {
 	}
 
 	var count int
-	if err := st.pool.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = '001_create_deliveries.sql'`).Scan(&count); err != nil {
+	if err := st.pool.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version IN ('001_create_deliveries.sql', '002_create_delivery_attempts.sql')`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("schema_migrations count = %d, want 1", count)
+	if count != 2 {
+		t.Fatalf("schema_migrations count = %d, want 2", count)
 	}
 }
 
@@ -87,7 +87,7 @@ func TestStoreLifecycleAndIdempotency(t *testing.T) {
 	}
 
 	code := 502
-	if err := st.MarkRetryOrFailed(ctx, claimed, &code, "bad gateway", now, now); err != nil {
+	if err := st.MarkRetryOrFailed(ctx, claimed, &code, "bad gateway", 12*time.Millisecond, now, now); err != nil {
 		t.Fatalf("mark retry: %v", err)
 	}
 
@@ -96,13 +96,27 @@ func TestStoreLifecycleAndIdempotency(t *testing.T) {
 		t.Fatalf("claim 2: ok=%v attempts=%d err=%v", ok, claimed2.Attempts, err)
 	}
 
-	if err := st.MarkRetryOrFailed(ctx, claimed2, &code, "bad gateway", now, now); err != nil {
+	if err := st.MarkRetryOrFailed(ctx, claimed2, &code, "bad gateway", 25*time.Millisecond, now, now); err != nil {
 		t.Fatalf("mark failed: %v", err)
 	}
 
 	got, err := st.Get(ctx, first.ID)
 	if err != nil || got.Status != StatusFailed {
 		t.Fatalf("final status = %q err=%v, want failed", got.Status, err)
+	}
+
+	attempts, err := st.ListAttempts(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("list attempts: %v", err)
+	}
+	if len(attempts) != 2 || attempts[0].Attempt != 1 || attempts[1].Attempt != 2 {
+		t.Fatalf("unexpected attempts: %+v", attempts)
+	}
+	if attempts[0].DurationMs != 12 || attempts[1].DurationMs != 25 {
+		t.Fatalf("unexpected attempt durations: %+v", attempts)
+	}
+	if _, err := st.ListAttempts(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("list attempts missing err = %v, want ErrNotFound", err)
 	}
 
 	retried, err := st.Retry(ctx, first.ID, now)
@@ -115,8 +129,22 @@ func TestStoreLifecycleAndIdempotency(t *testing.T) {
 	if retried.LastStatusCode == nil || *retried.LastStatusCode != code || retried.LastError == nil || *retried.LastError != "bad gateway" {
 		t.Fatalf("retry should keep previous failure details: %+v", retried)
 	}
+	claimed3, ok, err := st.ClaimNext(ctx, now, 30*time.Second)
+	if err != nil || !ok || claimed3.Attempts != 1 {
+		t.Fatalf("claim 3: ok=%v attempts=%d err=%v", ok, claimed3.Attempts, err)
+	}
+	if err := st.MarkSucceeded(ctx, claimed3, 200, 8*time.Millisecond, now); err != nil {
+		t.Fatalf("mark succeeded: %v", err)
+	}
+	attemptsAfter, err := st.ListAttempts(ctx, first.ID)
+	if err != nil || len(attemptsAfter) != 3 {
+		t.Fatalf("attempts after manual retry = %+v err=%v, want 3", attemptsAfter, err)
+	}
+	if attemptsAfter[2].StatusCode == nil || *attemptsAfter[2].StatusCode != 200 || attemptsAfter[2].Error != nil {
+		t.Fatalf("unexpected final attempt: %+v", attemptsAfter[2])
+	}
 	if _, err := st.Retry(ctx, first.ID, now); !errors.Is(err, ErrNotRetryable) {
-		t.Fatalf("retry pending delivery err = %v, want ErrNotRetryable", err)
+		t.Fatalf("retry succeeded delivery err = %v, want ErrNotRetryable", err)
 	}
 	if _, err := st.Retry(ctx, "missing", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("retry missing delivery err = %v, want ErrNotFound", err)

@@ -24,6 +24,7 @@ type fakeQueue struct {
 	retried     bool
 	lastCode    *int
 	lastErr     string
+	lastDur     time.Duration
 	nextAttempt time.Time
 	dbDeadline  time.Time
 }
@@ -37,17 +38,19 @@ func (q *fakeQueue) ClaimNext(context.Context, time.Time, time.Duration) (store.
 	return d, true, nil
 }
 
-func (q *fakeQueue) MarkSucceeded(ctx context.Context, _ string, code int, _ time.Time) error {
+func (q *fakeQueue) MarkSucceeded(ctx context.Context, _ store.Delivery, code int, dur time.Duration, _ time.Time) error {
 	q.succeeded = true
 	q.lastCode = &code
+	q.lastDur = dur
 	q.dbDeadline, _ = ctx.Deadline()
 	return nil
 }
 
-func (q *fakeQueue) MarkRetryOrFailed(_ context.Context, _ store.Delivery, code *int, errMsg string, next time.Time, _ time.Time) error {
+func (q *fakeQueue) MarkRetryOrFailed(_ context.Context, _ store.Delivery, code *int, errMsg string, dur time.Duration, next time.Time, _ time.Time) error {
 	q.retried = true
 	q.lastCode = code
 	q.lastErr = errMsg
+	q.lastDur = dur
 	q.nextAttempt = next
 	return nil
 }
@@ -226,5 +229,8 @@ func TestDBTimeoutStartsBeforeDBWrite(t *testing.T) {
 	}
 	if rem := time.Until(q.dbDeadline); rem < 4900*time.Millisecond {
 		t.Fatalf("dbCtx remaining = %v, want close to 5s after reading body", rem)
+	}
+	if q.lastDur < 100*time.Millisecond {
+		t.Fatalf("attempt duration = %v, want >= 100ms", q.lastDur)
 	}
 }

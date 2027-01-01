@@ -17,16 +17,18 @@ import (
 )
 
 type fakeRepo struct {
-	pingErr error
-	seq     int
-	items   map[string]store.Delivery
-	byKey   map[string]string
+	pingErr  error
+	seq      int
+	items    map[string]store.Delivery
+	attempts map[string][]store.Attempt
+	byKey    map[string]string
 }
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
-		items: make(map[string]store.Delivery),
-		byKey: make(map[string]string),
+		items:    make(map[string]store.Delivery),
+		attempts: make(map[string][]store.Attempt),
+		byKey:    make(map[string]string),
 	}
 }
 
@@ -74,6 +76,16 @@ func (f *fakeRepo) List(_ context.Context, status string, _ int) ([]store.Delive
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeRepo) ListAttempts(_ context.Context, deliveryID string) ([]store.Attempt, error) {
+	if _, ok := f.items[deliveryID]; !ok {
+		return nil, store.ErrNotFound
+	}
+	if list, ok := f.attempts[deliveryID]; ok {
+		return list, nil
+	}
+	return []store.Attempt{}, nil
 }
 
 func (f *fakeRepo) Retry(_ context.Context, id string, now time.Time) (store.Delivery, error) {
@@ -307,5 +319,65 @@ func TestMetricsEndpoint(t *testing.T) {
 		if !bytes.Contains([]byte(body), []byte(want)) {
 			t.Errorf("metrics body missing %q:\n%s", want, body)
 		}
+	}
+}
+
+func TestListAttempts(t *testing.T) {
+	type attemptsResponse struct {
+		Attempts []store.Attempt `json:"attempts"`
+	}
+
+	repo := newFakeRepo()
+	srv := newTestServer(repo)
+
+	req := httptest.NewRequest(http.MethodPost, "/deliveries", bytes.NewBufferString(`{"target_url":"https://example.com/hook","payload":{"ok":true}}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+	var created store.Delivery
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/deliveries/"+created.ID+"/attempts", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty attempts status = %d, want 200", rec.Code)
+	}
+	var emptyResp attemptsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatalf("unmarshal empty attempts: %v", err)
+	}
+	if emptyResp.Attempts == nil || len(emptyResp.Attempts) != 0 {
+		t.Fatalf("attempts = %#v, want empty non-nil slice", emptyResp.Attempts)
+	}
+
+	code := 502
+	errMsg := "target returned HTTP 502"
+	repo.attempts[created.ID] = []store.Attempt{
+		{ID: 1, DeliveryID: created.ID, Attempt: 1, StatusCode: &code, Error: &errMsg, DurationMs: 42},
+	}
+	req = httptest.NewRequest(http.MethodGet, "/deliveries/"+created.ID+"/attempts", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("attempts status = %d, want 200", rec.Code)
+	}
+	var resp attemptsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal attempts: %v", err)
+	}
+	if len(resp.Attempts) != 1 || resp.Attempts[0].DurationMs != 42 || resp.Attempts[0].StatusCode == nil || *resp.Attempts[0].StatusCode != 502 {
+		t.Fatalf("unexpected attempts: %+v", resp.Attempts)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/deliveries/missing/attempts", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing attempts status = %d, want 404", rec.Code)
 	}
 }

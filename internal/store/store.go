@@ -41,6 +41,16 @@ type Delivery struct {
 	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
+type Attempt struct {
+	ID          int64     `json:"id"`
+	DeliveryID  string    `json:"delivery_id"`
+	Attempt     int       `json:"attempt"`
+	StatusCode  *int      `json:"status_code,omitempty"`
+	Error       *string   `json:"error,omitempty"`
+	DurationMs  int64     `json:"duration_ms"`
+	AttemptedAt time.Time `json:"attempted_at"`
+}
+
 type EnqueueInput struct {
 	TargetURL      string
 	Payload        json.RawMessage
@@ -281,24 +291,45 @@ func (s *Store) Retry(ctx context.Context, id string, now time.Time) (Delivery, 
 	return Delivery{}, ErrNotRetryable
 }
 
-func (s *Store) MarkSucceeded(ctx context.Context, id string, statusCode int, now time.Time) error {
-	_, err := s.pool.Exec(ctx, `
+func (s *Store) MarkSucceeded(ctx context.Context, d Delivery, statusCode int, duration time.Duration, now time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
 		UPDATE deliveries
 		SET status = 'succeeded',
 		    last_status_code = $2,
 		    last_error = NULL,
 		    updated_at = $3
 		WHERE id = $1
-	`, id, statusCode, now)
-	return err
+	`, d.ID, statusCode, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO delivery_attempts (delivery_id, attempt, status_code, error, duration_ms, attempted_at)
+		VALUES ($1, $2, $3, NULL, $4, $5)
+	`, d.ID, d.Attempts, statusCode, duration.Milliseconds(), now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
-func (s *Store) MarkRetryOrFailed(ctx context.Context, d Delivery, statusCode *int, errMsg string, nextAttempt time.Time, now time.Time) error {
+func (s *Store) MarkRetryOrFailed(ctx context.Context, d Delivery, statusCode *int, errMsg string, duration time.Duration, nextAttempt time.Time, now time.Time) error {
 	status := StatusPending
 	if d.Attempts >= d.MaxAttempts {
 		status = StatusFailed
 	}
-	_, err := s.pool.Exec(ctx, `
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
 		UPDATE deliveries
 		SET status = $2,
 		    last_status_code = $3,
@@ -306,8 +337,47 @@ func (s *Store) MarkRetryOrFailed(ctx context.Context, d Delivery, statusCode *i
 		    next_attempt_at = $5,
 		    updated_at = $6
 		WHERE id = $1
-	`, d.ID, status, statusCode, errMsg, nextAttempt, now)
-	return err
+	`, d.ID, status, statusCode, errMsg, nextAttempt, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO delivery_attempts (delivery_id, attempt, status_code, error, duration_ms, attempted_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, d.ID, d.Attempts, statusCode, errMsg, duration.Milliseconds(), now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) ListAttempts(ctx context.Context, deliveryID string) ([]Attempt, error) {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM deliveries WHERE id = $1)`, deliveryID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, delivery_id, attempt, status_code, error, duration_ms, attempted_at
+		FROM delivery_attempts
+		WHERE delivery_id = $1
+		ORDER BY id ASC
+	`, deliveryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Attempt, 0)
+	for rows.Next() {
+		var a Attempt
+		if err := rows.Scan(&a.ID, &a.DeliveryID, &a.Attempt, &a.StatusCode, &a.Error, &a.DurationMs, &a.AttemptedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 func scanDelivery(row pgx.Row) (Delivery, error) {

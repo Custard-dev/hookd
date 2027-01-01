@@ -19,8 +19,8 @@ import (
 
 type Queue interface {
 	ClaimNext(ctx context.Context, now time.Time, lease time.Duration) (store.Delivery, bool, error)
-	MarkSucceeded(ctx context.Context, id string, statusCode int, now time.Time) error
-	MarkRetryOrFailed(ctx context.Context, d store.Delivery, statusCode *int, errMsg string, nextAttempt time.Time, now time.Time) error
+	MarkSucceeded(ctx context.Context, d store.Delivery, statusCode int, duration time.Duration, now time.Time) error
+	MarkRetryOrFailed(ctx context.Context, d store.Delivery, statusCode *int, errMsg string, duration time.Duration, nextAttempt time.Time, now time.Time) error
 }
 
 type Config struct {
@@ -101,7 +101,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 		}
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), now.Add(w.backoff(d.Attempts)), now)
+		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), 0, now.Add(w.backoff(d.Attempts)), now)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hookd-Delivery-ID", d.ID)
@@ -109,21 +109,24 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 		req.Header.Set("X-Hookd-Signature", signPayload(w.cfg.SigningSecret, d.Payload))
 	}
 
+	startedAt := w.cfg.Now().UTC()
 	resp, err := w.cfg.HTTPClient.Do(req)
 	if err != nil {
 		finishedAt := w.cfg.Now().UTC()
+		duration := finishedAt.Sub(startedAt)
 		if w.cfg.Metrics != nil {
 			w.cfg.Metrics.DeliveriesFailed.Add(1)
 		}
 		w.logger.Warn("delivery failed", "id", d.ID, "attempt", d.Attempts, "err", err)
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
+		return true, w.queue.MarkRetryOrFailed(dbCtx, d, nil, err.Error(), duration, finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
 	finishedAt := w.cfg.Now().UTC()
+	duration := finishedAt.Sub(startedAt)
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
@@ -132,7 +135,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 			w.cfg.Metrics.DeliveriesSucceeded.Add(1)
 		}
 		w.logger.Info("delivery succeeded", "id", d.ID, "status", resp.StatusCode, "attempt", d.Attempts)
-		return true, w.queue.MarkSucceeded(dbCtx, d.ID, resp.StatusCode, finishedAt)
+		return true, w.queue.MarkSucceeded(dbCtx, d, resp.StatusCode, duration, finishedAt)
 	}
 
 	if w.cfg.Metrics != nil {
@@ -141,7 +144,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	code := resp.StatusCode
 	errMsg := fmt.Sprintf("target returned HTTP %d", code)
 	w.logger.Warn("delivery non-2xx", "id", d.ID, "status", code, "attempt", d.Attempts)
-	return true, w.queue.MarkRetryOrFailed(dbCtx, d, &code, errMsg, finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
+	return true, w.queue.MarkRetryOrFailed(dbCtx, d, &code, errMsg, duration, finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
 }
 
 func signPayload(secret string, payload []byte) string {
