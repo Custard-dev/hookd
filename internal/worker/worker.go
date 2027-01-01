@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -129,11 +131,13 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hookd-Delivery-ID", d.ID)
+	startedAt := w.cfg.Now().UTC()
 	if w.cfg.SigningSecret != "" {
-		req.Header.Set("X-Hookd-Signature", signPayload(w.cfg.SigningSecret, d.Payload))
+		ts := strconv.FormatInt(startedAt.Unix(), 10)
+		req.Header.Set("X-Hookd-Timestamp", ts)
+		req.Header.Set("X-Hookd-Signature", signPayload(w.cfg.SigningSecret, ts, d.Payload))
 	}
 
-	startedAt := w.cfg.Now().UTC()
 	resp, err := w.cfg.HTTPClient.Do(req)
 	if err != nil {
 		finishedAt := w.cfg.Now().UTC()
@@ -171,10 +175,20 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	return true, w.queue.MarkRetryOrFailed(dbCtx, d, &code, errMsg, duration, finishedAt.Add(w.backoff(d.Attempts)), finishedAt)
 }
 
-func signPayload(secret string, payload []byte) string {
+func signPayload(secret, timestamp string, payload []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
 	mac.Write(payload)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func equalJitter(delay time.Duration) time.Duration {
+	if delay <= 1 {
+		return delay
+	}
+	half := delay / 2
+	return half + time.Duration(rand.Int64N(int64(delay-half)+1))
 }
 
 func (w *Worker) backoff(attempt int) time.Duration {
@@ -184,12 +198,13 @@ func (w *Worker) backoff(attempt int) time.Duration {
 	delay := w.cfg.BaseBackoff
 	for range attempt - 1 {
 		if delay >= w.cfg.MaxBackoff/2 {
-			return w.cfg.MaxBackoff
+			delay = w.cfg.MaxBackoff
+			break
 		}
 		delay *= 2
 	}
 	if delay > w.cfg.MaxBackoff {
-		return w.cfg.MaxBackoff
+		delay = w.cfg.MaxBackoff
 	}
-	return delay
+	return equalJitter(delay)
 }

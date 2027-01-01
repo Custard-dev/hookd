@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,8 +121,9 @@ func TestProcessOneRetryAndBackoff(t *testing.T) {
 	if q.lastCode == nil || *q.lastCode != http.StatusInternalServerError {
 		t.Fatalf("lastCode = %v, want 500", q.lastCode)
 	}
-	if want := now.Add(4 * time.Second); !q.nextAttempt.Equal(want) {
-		t.Fatalf("nextAttempt = %v, want %v", q.nextAttempt, want)
+	minWait, maxWait := now.Add(2*time.Second), now.Add(4*time.Second)
+	if q.nextAttempt.Before(minWait) || q.nextAttempt.After(maxWait) {
+		t.Fatalf("nextAttempt = %v, want in [%v, %v]", q.nextAttempt, minWait, maxWait)
 	}
 	if got := reg.DeliveriesFailed.Load(); got != 1 {
 		t.Fatalf("DeliveriesFailed = %d, want 1", got)
@@ -130,9 +132,11 @@ func TestProcessOneRetryAndBackoff(t *testing.T) {
 
 func TestProcessOneSignsPayload(t *testing.T) {
 	const secret = "top-secret"
+	now := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
 	payload := json.RawMessage(`{"event":"ping"}`)
-	var gotSig string
+	var gotSig, gotTS string
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTS = r.Header.Get("X-Hookd-Timestamp")
 		gotSig = r.Header.Get("X-Hookd-Signature")
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -150,13 +154,20 @@ func TestProcessOneSignsPayload(t *testing.T) {
 	w := New(q, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
 		SigningSecret:       secret,
 		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
 	})
 	ok, err := w.ProcessOne(context.Background())
 	if err != nil || !ok || !q.succeeded {
 		t.Fatalf("ok=%v err=%v succeeded=%v", ok, err, q.succeeded)
 	}
 
+	wantTS := strconv.FormatInt(now.Unix(), 10)
+	if gotTS != wantTS {
+		t.Fatalf("X-Hookd-Timestamp = %q, want %q", gotTS, wantTS)
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(wantTS))
+	mac.Write([]byte("."))
 	mac.Write(payload)
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	if gotSig != want {
@@ -169,8 +180,29 @@ func TestBackoffCapsAtMax(t *testing.T) {
 		BaseBackoff: time.Second,
 		MaxBackoff:  10 * time.Second,
 	})
-	if got := w.backoff(10); got != 10*time.Second {
-		t.Fatalf("backoff(10) = %v, want 10s", got)
+	for range 50 {
+		got := w.backoff(10)
+		if got < 5*time.Second || got > 10*time.Second {
+			t.Fatalf("backoff(10) = %v, want in [5s, 10s]", got)
+		}
+	}
+}
+
+func TestBackoffAppliesJitter(t *testing.T) {
+	w := New(&fakeQueue{}, slog.New(slog.NewTextHandler(io.Discard, nil)), Config{
+		BaseBackoff: time.Second,
+		MaxBackoff:  time.Minute,
+	})
+	seen := make(map[time.Duration]struct{})
+	for range 50 {
+		d := w.backoff(4) // raw delay = 8s -> [4s, 8s]
+		if d < 4*time.Second || d > 8*time.Second {
+			t.Fatalf("backoff(4) = %v, want in [4s, 8s]", d)
+		}
+		seen[d] = struct{}{}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("expected jittered backoff to vary, got only %d distinct values", len(seen))
 	}
 }
 

@@ -58,7 +58,7 @@ curl http://localhost:8080/metrics
 | `ADDR` | `:8080` |
 | `DATABASE_URL` | `postgres://hookd:hookd@localhost:5432/hookd?sslmode=disable` |
 | `API_KEY` | _(empty; when set, requires `Authorization: Bearer <API_KEY>` except on `/healthz`)_ |
-| `SIGNING_SECRET` | _(empty; when set, adds `X-Hookd-Signature: sha256=<hex>`)_ |
+| `SIGNING_SECRET` | _(empty; when set, adds `X-Hookd-Timestamp` and `X-Hookd-Signature: sha256=<hex>` over `<timestamp>.<payload>`)_ |
 | `ALLOW_PRIVATE_TARGETS` | `false` _(when `true` or `1`, allows loopback, private, and link-local targets)_ |
 | `WORKER_CONCURRENCY` | `1` _(number of concurrent worker loops polling PostgreSQL)_ |
 
@@ -94,4 +94,5 @@ GitHub Actions starts a PostgreSQL 17 service container and runs `go test -race 
 - Uses standard library `net/http` routing and `log/slog` JSON logging to keep external dependencies down to `pgx`.
 - Private, loopback, and link-local `target_url` targets are blocked by default (re-checked at dial time and on redirects); set `ALLOW_PRIVATE_TARGETS=true` for local testing.
 - Startup migrations run under `pg_advisory_xact_lock` and track applied versions in `schema_migrations`, so multiple pods can start against the same database.
+- Retries use exponential backoff with equal jitter (50–100% of the computed delay, capped at `MaxBackoff`) to reduce thundering herds after target recovery.
 - Trade-offs: `API_KEY` is a single shared bearer token (no per-client keys or scopes), and migrations are forward-only (no automatic down migrations).
